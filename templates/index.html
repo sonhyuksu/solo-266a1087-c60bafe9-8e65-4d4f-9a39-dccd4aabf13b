@@ -137,24 +137,30 @@
     <div style="margin-bottom:12px">
       <b>{{ u.row['filename'] }}</b>
       <span class="muted">#{{ u.row['id'] }} · {{ u.row['uploaded_at'] }}</span>
-      <div class="muted">{{ u.row['note'] }}</div>
+      {% if u.row['status'] != 'ready' %}<span class="tag miss">接收中，尚不可用</span>{% endif %}
+      <div class="muted">
+        {% if u.row['archive_size'] %}原包 {{ u.row['archive_size']|filesize }}
+          <span class="mono">{{ u.row['archive_sha256'][:12] }}…</span> · {% endif %}{{ u.row['note'] }}
+      </div>
       <details>
         <summary>清单明细</summary>
         <table style="margin-top:6px">
-          <tr><th>类别</th><th>版号 / 起止版</th><th>内容</th></tr>
+          <tr><th>类别</th><th>版号 / 起止版</th><th>包内路径</th><th>状态</th></tr>
           {% for d in u.digests %}
           <tr><td>正式版摘要</td><td class="mono">{{ d['version'] }}</td>
-              <td class="mono">{{ d['sha256'] }}</td></tr>
+              <td class="mono" colspan="2">{{ d['sha256'] }}</td></tr>
           {% endfor %}
           {% for f in u.fulls %}
           <tr><td>全量文件</td><td class="mono">{{ f['version'] }}</td>
-              <td class="mono">{{ f['arcname'] }}
-                {% if not f['present'] %}<span class="tag miss">包内缺失</span>{% endif %}</td></tr>
+              <td class="mono">{{ f['member_path'] or f['arcname'] }}</td>
+              <td>{% if not f['present'] %}<span class="tag miss">不可用：{{ f['issue'] or '包内缺失' }}</span>
+                  {% else %}<span class="tag ok">可用</span>{% endif %}</td></tr>
           {% endfor %}
           {% for i in u.incs %}
           <tr><td>增量文件</td><td class="mono">{{ i['from_version'] }} → {{ i['to_version'] }}</td>
-              <td class="mono">{{ i['arcname'] }}
-                {% if not i['present'] %}<span class="tag miss">包内缺失</span>{% endif %}</td></tr>
+              <td class="mono">{{ i['member_path'] or i['arcname'] }}</td>
+              <td>{% if not i['present'] %}<span class="tag miss">不可用：{{ i['issue'] or '包内缺失' }}</span>
+                  {% else %}<span class="tag ok">可用</span>{% endif %}</td></tr>
           {% endfor %}
         </table>
       </details>
@@ -187,6 +193,12 @@
               {{ f['version_span'] }} — {{ f['source'] }}
             </div>
           {% endfor %}
+          {% if rec.row['warnings'] %}
+            <div class="tag miss" style="margin-top:4px">换链时跳过的材料</div>
+            {% for w in rec.row['warnings'].split('；') %}
+            <div class="mono" style="color:var(--warn)">{{ w }}</div>
+            {% endfor %}
+          {% endif %}
         {% else %}
           {{ rec.row['reason'] }}
         {% endif %}

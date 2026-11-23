@@ -11,9 +11,9 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import make_sample as sample
-from restore import (FullFile, IllegalOp, Increment, Restorer, RestoreFailure,
-                     apply_ops, canonical_text, digest_rows, parse_full,
-                     parse_increment)
+from restore import (FullFile, IllegalOp, Increment, MaterialError, Restorer,
+                     RestoreFailure, apply_ops, canonical_text, digest_rows,
+                     parse_full, parse_increment)
 
 
 class Counter:
@@ -186,6 +186,58 @@ class TestRestorer(unittest.TestCase):
         with self.assertRaises(RestoreFailure) as ctx:
             Restorer(self.digests, [full], []).restore("v9")
         self.assertTrue(any("无法核对" in r for r in ctx.exception.reasons))
+
+    # ------------------------------------------------ 坏包/坏文件（材料错误）
+    def test_unreadable_member_reports_and_falls_back(self):
+        """坏包内的全量文件读不了：显示批次与路径，换链到另一个好文件。"""
+        def broken():
+            raise MaterialError(
+                "批次 #1 bad.zip :: full_v1.json：无法读取（CRC 错误）")
+
+        bad = FullFile("v1", "批次 #1 bad.zip :: full_v1.json",
+                       True, broken)
+        good, _ = self._full("v1", sample.V1_ROWS, label="批次 #2 good.zip")
+        restorer = Restorer(self.digests, [bad, good], [])
+        state, steps = restorer.restore("v1")
+        self.assertEqual(sorted(state.values()), sorted(sample.V1_ROWS))
+        self.assertEqual(steps, [("full", "批次 #2 good.zip", "v1")])
+        # 换链成功也要保留坏包提示
+        self.assertTrue(any("批次 #1 bad.zip" in w
+                            for w in restorer.warnings))
+
+    def test_unreadable_member_warnings_kept_on_success(self):
+        def broken():
+            raise MaterialError("批次 #1 bad.zip :: inc_v1_v2.json：无法读取")
+
+        full, _ = self._full("v1", sample.V1_ROWS)
+        bad = Increment("v1", "v2", "批次 #1 bad.zip :: inc_v1_v2.json",
+                        True, broken)
+        good, _ = self._inc("v1", "v2", sample.INC12, label="批次 #2 good.zip")
+        r = Restorer(self.digests, [full], [bad, good])
+        state, _ = r.restore("v2")
+        self.assertEqual(sorted(state.values()), sorted(sample.V2_ROWS))
+        self.assertTrue(any("批次 #1 bad.zip" in w
+                            and "inc_v1_v2.json" in w for w in r.warnings))
+
+    def test_unreadable_member_no_chain_fails_with_batch_path(self):
+        def broken():
+            raise MaterialError("批次 #7 x.zip :: full_v1.json：包内缺失")
+
+        bad = FullFile("v1", "批次 #7 x.zip :: full_v1.json", True, broken)
+        with self.assertRaises(RestoreFailure) as ctx:
+            Restorer(self.digests, [bad], []).restore("v1")
+        self.assertTrue(any("批次 #7 x.zip" in r and "full_v1.json" in r
+                            for r in ctx.exception.reasons))
+
+    def test_unavailable_material_reports_issue(self):
+        full, _ = self._full("v1", sample.V1_ROWS)
+        inc = Increment("v1", "v2", "批次 #3 y.zip :: inc_v1_v2.json",
+                        present=False, loader=None,
+                        issue="超过原有大小上限 67108864 字节")
+        with self.assertRaises(RestoreFailure) as ctx:
+            Restorer(self.digests, [full], [inc]).restore("v2")
+        self.assertTrue(any("超过原有大小上限" in r
+                            for r in ctx.exception.reasons))
 
 
 if __name__ == "__main__":

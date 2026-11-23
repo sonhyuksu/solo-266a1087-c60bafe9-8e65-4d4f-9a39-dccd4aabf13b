@@ -31,6 +31,13 @@ class RestoreFailure(Exception):
         super().__init__("；".join(self.reasons))
 
 
+class MaterialError(Exception):
+    """备份材料无法读取（原包打不开、包内文件缺失或损坏）。
+
+    消息应说明出问题的批次与包内路径；恢复时改为尝试其他链。
+    """
+
+
 class IllegalOp(Exception):
     """非法增删改：新增用了旧号，或改/删没有原记录。"""
 
@@ -184,8 +191,9 @@ def apply_ops(state: Dict[str, Row], ops, where: str) -> Dict[str, Row]:
 class FullFile:
     version: str
     label: str                       # 人类可读来源，如 “backup.zip :: full_v1.json”
-    present: bool = True             # False 表示清单引用了但包内缺失
+    present: bool = True             # False 表示清单引用了但材料不可用
     loader: Optional[Callable[[], str]] = None
+    issue: str = ""                  # present=False 时的原因（缺失/超限/路径非法）
 
 
 @dataclass
@@ -195,6 +203,7 @@ class Increment:
     label: str
     present: bool = True
     loader: Optional[Callable[[], str]] = None
+    issue: str = ""
 
 
 class Restorer:
@@ -207,6 +216,8 @@ class Restorer:
         self.increments = increments
         self.verified: Dict[str, Tuple[Dict[str, Row], List[Step]]] = {}
         self.reasons: List[str] = []
+        # 换链过程中遇到的坏包/坏文件提示：即使最后换链成功也保留
+        self.warnings: List[str] = []
 
     # -- 对外入口 -------------------------------------------------
     def restore(self, target: str) -> Tuple[Dict[str, Row], List[Step]]:
@@ -235,6 +246,13 @@ class Restorer:
             f"版本 {version} 摘要不符：清单登记 {exp}，实得 {digest[:16]}…")
         return None
 
+    def _unavailable(self, kind: str, item, span: str):
+        reason = item.issue or "包内缺失"
+        message = f"缺少{kind} {item.label}（{span}）：{reason}"
+        self.reasons.append(message)
+        if message not in self.warnings:
+            self.warnings.append(message)
+
     def _reach(self, version: str, stack: List[str]):
         # 同次恢复复用已校验的中间版
         if version in self.verified:
@@ -250,10 +268,13 @@ class Restorer:
             if full.version != version:
                 continue
             if not full.present or full.loader is None:
-                self.reasons.append(f"缺少全量文件 {full.label}（版 {version}）")
+                self._unavailable("全量文件", full, f"版 {version}")
                 continue
             try:
                 rows = parse_full(full.loader(), full.label)
+            except MaterialError as exc:
+                self._note_material(str(exc))
+                continue
             except ValueError as exc:
                 self.reasons.append(str(exc))
                 continue
@@ -271,12 +292,15 @@ class Restorer:
                 continue  # 原因已在递归中记录，试其他链
             base_state, base_steps = base
             if not inc.present or inc.loader is None:
-                self.reasons.append(
-                    f"缺少增量文件 {inc.label}（{inc.from_version}→{inc.to_version}）")
+                self._unavailable("增量文件", inc,
+                                  f"{inc.from_version}→{inc.to_version}")
                 continue
             try:
                 ops = parse_increment(inc.loader(), inc.label)
                 state = apply_ops(base_state, ops, inc.label)
+            except MaterialError as exc:
+                self._note_material(str(exc))
+                continue
             except (ValueError, IllegalOp) as exc:
                 self.reasons.append(str(exc))
                 continue
@@ -291,3 +315,9 @@ class Restorer:
             self.reasons.append(
                 f"版本 {version} 没有全量文件，也没有指向它的增量包")
         return None
+
+    def _note_material(self, message: str):
+        """坏包/坏文件：既可作为失败原因，也作为换链成功后的提示保留。"""
+        self.reasons.append(message)
+        if message not in self.warnings:
+            self.warnings.append(message)

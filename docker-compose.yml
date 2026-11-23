@@ -6,8 +6,16 @@ services:
     environment:
       # 生产环境请改成随机长字符串
       SECRET_KEY: ${SECRET_KEY:-dev-secret-key}
+      # 单个备份 ZIP 上限（字节），默认 512 MiB
+      GAZETTEER_MAX_UPLOAD_BYTES: ${GAZETTEER_MAX_UPLOAD_BYTES:-536870912}
     volumes:
       - gazetteer-data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
     restart: unless-stopped
 
 volumes:
